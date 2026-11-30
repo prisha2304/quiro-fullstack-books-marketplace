@@ -7,6 +7,7 @@ import orderService from '../services/orderService';
 import swapService from '../services/swapService';
 import personalizationService from '../services/personalizationService';
 import { formatCurrency } from '../utils/format';
+import OptimizedImage from '../components/OptimizedImage';
 import { 
   User, 
   MapPin, 
@@ -355,7 +356,7 @@ const Profile = () => {
                     to={`/book/${b.id}`}
                     className="group bg-slate-50 border border-slate-200/80 rounded-2xl p-3 hover:border-primary-200 hover:shadow-xs transition-all"
                   >
-                    <img src={b.cover_image} alt={b.title} className="w-full aspect-[3/4] object-cover rounded-xl mb-2" />
+                    <OptimizedImage src={b.cover_image} alt={b.title} author={b.author} genre={b.genre} className="w-full aspect-[3/4] rounded-xl mb-2" />
                     <h4 className="text-xs font-black text-slate-900 truncate group-hover:text-primary-600">{b.title}</h4>
                     <span className="text-xs font-bold text-slate-800 block mt-1">{formatCurrency(b.price)}</span>
                   </Link>

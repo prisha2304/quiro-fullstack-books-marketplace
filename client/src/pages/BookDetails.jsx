@@ -4,6 +4,7 @@ import api from '../services/api';
 import { useMarketplace } from '../context/MarketplaceContext';
 import { useAuth } from '../context/AuthContext';
 import { formatCurrency } from '../utils/format';
+import OptimizedImage from '../components/OptimizedImage';
 import { 
   ShoppingBag, 
   ArrowRightLeft,
@@ -174,10 +175,12 @@ const BookDetails = () => {
               onMouseLeave={() => setIsZoomed(false)}
               onMouseMove={handleMouseMove}
             >
-              <img 
-                src={activeImage || book.cover_image} 
-                alt={book.title} 
-                className={`w-full h-full object-contain transition-transform duration-200 ${isZoomed ? 'scale-150 pointer-events-none' : 'scale-100'}`}
+              <OptimizedImage
+                src={activeImage || book.cover_image}
+                alt={book.title}
+                author={book.author}
+                genre={book.genre}
+                className={`w-full h-full transition-transform duration-200 ${isZoomed ? 'scale-150 pointer-events-none' : 'scale-100'}`}
                 style={isZoomed ? { transformOrigin: `${zoomPos.x}% ${zoomPos.y}%` } : {}}
               />
 
@@ -220,7 +223,7 @@ const BookDetails = () => {
                     activeImage === img ? 'border-primary-600 shadow-2xs' : 'border-slate-200 hover:border-slate-300 opacity-70 hover:opacity-100'
                   }`}
                 >
-                  <img src={img} alt="" className="w-full h-full object-contain" />
+                  <OptimizedImage src={img} alt={book.title} author={book.author} genre={book.genre} className="w-full h-full" />
                 </button>
               ))}
             </div>

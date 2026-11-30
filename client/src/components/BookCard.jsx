@@ -44,7 +44,9 @@ const BookCard = ({ book }) => {
         <Link to={`/book/${book.id}`} className="w-full h-full flex items-center justify-center">
           <OptimizedImage 
             src={book.cover_image} 
-            alt={book.title} 
+            alt={book.title}
+            author={book.author}
+            genre={book.genre}
             className="max-h-full max-w-full object-contain drop-shadow-sm transition-transform duration-300 group-hover:scale-[1.04]"
           />
         </Link>

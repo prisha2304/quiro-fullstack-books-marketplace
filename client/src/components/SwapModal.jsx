@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import bookService from '../services/bookService';
 import swapService from '../services/swapService';
 import toast from 'react-hot-toast';
+import OptimizedImage from './OptimizedImage';
 
 const SwapModal = ({ requestedBook, book, onClose }) => {
   const targetBook = requestedBook || book;
@@ -87,7 +88,13 @@ const SwapModal = ({ requestedBook, book, onClose }) => {
           <div className="p-10">
              <div className="flex items-center justify-between mb-10 gap-6">
                 <div className="flex flex-col items-center flex-1 text-center">
-                   <img src={targetBook.cover_image} className="w-20 aspect-[3/4] object-cover rounded-xl shadow-md mb-3" />
+                   <OptimizedImage
+                     src={targetBook.cover_image}
+                     alt={targetBook.title}
+                     author={targetBook.author}
+                     genre={targetBook.genre}
+                     className="w-20 aspect-[3/4] rounded-xl shadow-md mb-3"
+                   />
                    <h4 className="text-xs font-black text-slate-900 line-clamp-1">{targetBook.title}</h4>
                    <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest">Their Book</p>
                 </div>
@@ -99,11 +106,21 @@ const SwapModal = ({ requestedBook, book, onClose }) => {
                 <div className="flex flex-col items-center flex-1 text-center">
                    {selectedBookId ? (
                       <>
-                        <img 
-                          src={myBooks.find(b => b.id === selectedBookId)?.cover_image} 
-                          className="w-20 aspect-[3/4] object-cover rounded-xl shadow-md mb-3 border-2 border-indigo-600" 
-                        />
-                        <h4 className="text-xs font-black text-indigo-600 line-clamp-1">{myBooks.find(b => b.id === selectedBookId)?.title}</h4>
+                        {(() => {
+                          const selectedBook = myBooks.find(b => b.id === selectedBookId);
+                          return (
+                            <>
+                              <OptimizedImage
+                                src={selectedBook?.cover_image}
+                                alt={selectedBook?.title || 'Offered book'}
+                                author={selectedBook?.author}
+                                genre={selectedBook?.genre}
+                                className="w-20 aspect-[3/4] rounded-xl shadow-md mb-3 border-2 border-indigo-600"
+                              />
+                              <h4 className="text-xs font-black text-indigo-600 line-clamp-1">{selectedBook?.title}</h4>
+                            </>
+                          );
+                        })()}
                       </>
                    ) : (
                       <div className="w-20 aspect-[3/4] bg-slate-50 border-2 border-dashed border-slate-200 rounded-xl mb-3 flex items-center justify-center">
@@ -126,7 +143,13 @@ const SwapModal = ({ requestedBook, book, onClose }) => {
                           onClick={() => setSelectedBookId(book.id)}
                           className={`p-3 rounded-2xl border-2 transition-all text-left flex items-start space-x-3 ${selectedBookId === book.id ? 'border-indigo-600 bg-indigo-50/30' : 'border-slate-100 hover:border-indigo-200 hover:bg-slate-50'}`}
                         >
-                           <img src={book.cover_image} className="w-10 h-14 object-cover rounded-lg shrink-0" />
+                           <OptimizedImage
+                             src={book.cover_image}
+                             alt={book.title}
+                             author={book.author}
+                             genre={book.genre}
+                             className="w-10 h-14 rounded-lg shrink-0"
+                           />
                            <div className="overflow-hidden">
                               <h5 className="text-[10px] font-black text-slate-900 line-clamp-2 leading-tight">{book.title}</h5>
                               <p className="text-[8px] text-slate-500 font-bold mt-1 uppercase">{book.genre}</p>
