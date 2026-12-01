@@ -75,24 +75,22 @@ class WebhookService {
         const isProduction = process.env.NODE_ENV === 'production';
         const effectiveSecret = this.getWebhookSecret(secret);
 
-        // 1. Replay and Idempotency Protection Check
-        const [existing] = await pool.execute(
-            'SELECT * FROM payment_webhook_events WHERE event_id = ?',
-            [eventId]
+        // 1. Atomic Replay and Idempotency Protection Check (race-safe INSERT IGNORE)
+        const [insertEvt] = await pool.execute(
+            `INSERT IGNORE INTO payment_webhook_events (event_id, event_type, status, payload)
+             VALUES (?, ?, 'RECEIVED', ?)`,
+            [eventId, eventType, JSON.stringify(payload || {})]
         );
 
-        if (existing.length > 0) {
-            const row = existing[0];
-            if (row.status === 'PROCESSED') {
+        if (insertEvt.affectedRows === 0) {
+            const [existing] = await pool.execute(
+                'SELECT status FROM payment_webhook_events WHERE event_id = ?',
+                [eventId]
+            );
+            if (existing.length > 0 && existing[0].status === 'PROCESSED') {
                 logger.info(`Webhook event ${eventId} already processed. Ignoring duplicate.`, { eventId, eventType });
                 return { status: 'IGNORED_DUPLICATE', eventId, eventType };
             }
-        } else {
-            await pool.execute(
-                `INSERT INTO payment_webhook_events (event_id, event_type, status, payload)
-                 VALUES (?, ?, 'RECEIVED', ?)`,
-                [eventId, eventType, JSON.stringify(payload || {})]
-            );
         }
 
         // 2. Signature verification: mandatory when secret is configured or in production
@@ -141,7 +139,7 @@ class WebhookService {
                 throw err;
             }
             await pool.execute(
-                `UPDATE payment_webhook_events SET status = 'VERIFIED' WHERE event_id = ?`,
+                `UPDATE payment_webhook_events SET status = 'VERIFIED' WHERE event_id = ? AND status IN ('RECEIVED', 'FAILED')`,
                 [eventId]
             );
         } else if (isProduction) {
@@ -153,8 +151,17 @@ class WebhookService {
             throw new Error('Webhook secret is not configured in production environment');
         }
 
-        // 3. Process inside explicit database transaction
+        // 3. Process inside explicit database transaction with row-level lock on event_id
         return await withTransaction(async (conn) => {
+            const [evtLockRows] = await conn.execute(
+                `SELECT status FROM payment_webhook_events WHERE event_id = ? FOR UPDATE`,
+                [eventId]
+            );
+            if (evtLockRows.length > 0 && evtLockRows[0].status === 'PROCESSED') {
+                logger.info(`Webhook event ${eventId} already processed (serialized duplicate). Ignoring.`, { eventId, eventType });
+                return { status: 'IGNORED_DUPLICATE', eventId, eventType };
+            }
+
             await conn.execute(
                 `UPDATE payment_webhook_events SET status = 'PROCESSING' WHERE event_id = ?`,
                 [eventId]
@@ -295,40 +302,70 @@ class WebhookService {
                 case 'refund.processed': {
                     if (razorpayRefundId || razorpayPaymentId) {
                         const amountInRupees = refundEntity?.amount ? (parseFloat(refundEntity.amount) / 100) : null;
-                        
-                        // Update payment_refunds record
-                        await conn.execute(
-                            `UPDATE payment_refunds 
-                             SET status = 'REFUND_COMPLETED', processed_at = NOW() 
-                             WHERE razorpay_refund_id = ? OR payment_id IN (SELECT id FROM payments WHERE razorpay_payment_id = ?)`,
-                            [razorpayRefundId || '', razorpayPaymentId || '']
-                        );
 
-                        // Update payment refund_amount and status
+                        // Lock payment row to prevent concurrent or duplicate refund_amount inflation
                         const [pRows] = await conn.execute(
-                            `SELECT id, order_id, amount, refund_amount FROM payments WHERE razorpay_payment_id = ? LIMIT 1`,
+                            `SELECT id, order_id, user_id, amount, refund_amount, status FROM payments WHERE razorpay_payment_id = ? LIMIT 1 FOR UPDATE`,
                             [razorpayPaymentId || '']
                         );
-                        if (pRows.length > 0) {
+
+                        // Row-level idempotency check by razorpay_refund_id
+                        let refundAlreadyCompleted = false;
+                        if (razorpayRefundId) {
+                            const [existingRefundRows] = await conn.execute(
+                                `SELECT id, status FROM payment_refunds WHERE razorpay_refund_id = ? FOR UPDATE`,
+                                [razorpayRefundId]
+                            );
+                            if (existingRefundRows.length > 0) {
+                                if (existingRefundRows[0].status === 'REFUND_COMPLETED') {
+                                    refundAlreadyCompleted = true;
+                                } else {
+                                    await conn.execute(
+                                        `UPDATE payment_refunds SET status = 'REFUND_COMPLETED', processed_at = NOW() WHERE id = ?`,
+                                        [existingRefundRows[0].id]
+                                    );
+                                }
+                            } else if (pRows.length > 0) {
+                                const p = pRows[0];
+                                const recordedAmount = amountInRupees !== null ? amountInRupees : parseFloat(p.amount);
+                                await conn.execute(
+                                    `INSERT INTO payment_refunds (payment_id, order_id, user_id, amount, reason, status, razorpay_refund_id, processed_at)
+                                     VALUES (?, ?, ?, ?, 'Razorpay Webhook Refund', 'REFUND_COMPLETED', ?, NOW())`,
+                                    [p.id, p.order_id, p.user_id, recordedAmount, razorpayRefundId]
+                                );
+                            }
+                        } else if (razorpayPaymentId) {
+                            await conn.execute(
+                                `UPDATE payment_refunds 
+                                 SET status = 'REFUND_COMPLETED', processed_at = NOW() 
+                                 WHERE payment_id IN (SELECT id FROM payments WHERE razorpay_payment_id = ?) AND status != 'REFUND_COMPLETED'`,
+                                [razorpayPaymentId]
+                            );
+                        }
+
+                        if (!refundAlreadyCompleted && pRows.length > 0) {
                             const p = pRows[0];
-                            const currentRefunded = parseFloat(p.refund_amount || 0);
-                            const additionalRefund = amountInRupees !== null ? amountInRupees : (parseFloat(p.amount) - currentRefunded);
-                            const newTotalRefunded = currentRefunded + additionalRefund;
-                            const isFull = Math.abs(newTotalRefunded - parseFloat(p.amount)) < 0.01;
+                            if (p.status !== 'REFUNDED') {
+                                const totalAmount = parseFloat(p.amount);
+                                const currentRefunded = parseFloat(p.refund_amount || 0);
+                                const additionalRefund = amountInRupees !== null ? amountInRupees : Math.max(0, totalAmount - currentRefunded);
+                                const newTotalRefunded = Math.min(totalAmount, currentRefunded + additionalRefund);
+                                const isFull = Math.abs(newTotalRefunded - totalAmount) < 0.01;
 
-                            await conn.execute(
-                                `UPDATE payments 
-                                 SET status = ?, refund_amount = ?, refunded_at = NOW(), updated_at = NOW() 
-                                 WHERE id = ?`,
-                                [isFull ? 'REFUNDED' : 'PARTIALLY_REFUNDED', newTotalRefunded, p.id]
-                            );
+                                await conn.execute(
+                                    `UPDATE payments 
+                                     SET status = ?, refund_amount = ?, refunded_at = NOW(), updated_at = NOW() 
+                                     WHERE id = ?`,
+                                    [isFull ? 'REFUNDED' : 'PARTIALLY_REFUNDED', newTotalRefunded, p.id]
+                                );
 
-                            await conn.execute(
-                                `UPDATE orders 
-                                 SET status = ?, updated_at = NOW() 
-                                 WHERE id = ?`,
-                                [isFull ? 'refunded' : 'partially_refunded', p.order_id]
-                            );
+                                await conn.execute(
+                                    `UPDATE orders 
+                                     SET status = ?, updated_at = NOW() 
+                                     WHERE id = ?`,
+                                    [isFull ? 'refunded' : 'partially_refunded', p.order_id]
+                                );
+                            }
                         }
 
                         // Step 8D: Also handle swap_payments — refund.processed → REFUNDED (books released if all done)

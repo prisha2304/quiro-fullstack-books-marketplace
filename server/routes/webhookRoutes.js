@@ -13,7 +13,10 @@ const handleWebhook = async (req, res, next) => {
         }
 
         const signature = req.headers['x-razorpay-signature'];
-        const eventId = req.body.id || req.body.eventId || ('evt_' + Date.now());
+        const headerEventId = typeof req.headers['x-razorpay-event-id'] === 'string'
+            ? req.headers['x-razorpay-event-id'].trim()
+            : '';
+        const eventId = headerEventId || req.body.id || req.body.eventId || ('evt_' + Date.now());
         const eventType = req.body.event || req.body.eventType || 'payment.captured';
         const payload = req.body.payload || req.body;
         const rawBody = req.rawBody || null;
