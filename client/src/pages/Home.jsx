@@ -363,7 +363,7 @@ const Home = () => {
                       <OptimizedImage 
                         src={book.cover_image} 
                         alt={book.title} 
-                        className="max-h-full max-w-full object-contain drop-shadow-sm transition-transform duration-300 group-hover:scale-[1.04]"
+                        className="w-full h-full drop-shadow-sm transition-transform duration-300 group-hover:scale-[1.04]"
                       />
                     </Link>
                     <span className="absolute top-2 left-2 bg-[#35152F]/90 backdrop-blur-xs text-[#FAF9F6] text-[8px] font-bold px-1.5 py-0.5 rounded shadow-2xs">

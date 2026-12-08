@@ -10,8 +10,12 @@
  */
 
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const {
     CoverVerificationService,
+    stripCandidateParentheticals,
     isTitleMatch,
     isAuthorMatch,
     isStrictBookMatch,
@@ -47,8 +51,18 @@ async function runTests() {
     check(isTitleMatch('Fault in Our Stars', 'The Fault in Our Stars'), 'Leading article tolerance matches');
     check(isTitleMatch('Introduction to Algorithms (CLRS)', 'Introduction to Algorithms'), 'CLRS suffix stripped for title match');
     check(isTitleMatch('Mistborn: The Final Empire', 'Mistborn', 'The Final Empire'), 'Main title + subtitle matches');
+    check(isTitleMatch('Mistborn: The Final Empire', 'The Final Empire'), 'Subtitle after colon matches');
+    check(isTitleMatch('Percy Jackson and the Lightning Thief', 'The Lightning Thief'), 'Series connector "and the" matches');
+    check(isTitleMatch('The Republic', 'The Republic (Penguin Classics)'), 'Candidate publisher parenthetical stripped');
+    check(stripCandidateParentheticals('Death Note (Volume 2)') === 'Death Note (Volume 2)', 'Preserves volume parentheticals');
+    check(stripCandidateParentheticals('The Republic (Penguin Classics)') === 'The Republic', 'Strips publisher parentheticals');
     check(!isTitleMatch('Verity', 'Summary of Verity by Colleen Hoover'), 'Study guide / summary modifier rejected');
     check(!isTitleMatch('Dune', 'Dune: The Movie Tie-In'), 'Movie tie-in modifier rejected');
+    check(!isTitleMatch('Atomic Habits', 'Atomic Habits: The Companion'), 'Companion modifier rejected');
+    check(!isTitleMatch('Atomic Habits', 'Atomic Habits Workbook'), 'Workbook modifier rejected');
+    check(!isTitleMatch('The Great Gatsby: The Complete Edition', 'The Complete Edition'), 'Generic subtitle after colon rejected');
+    check(!isTitleMatch('Percy Jackson and the Complete Edition', 'The Complete Edition'), 'Generic series connector suffix rejected');
+    check(!isTitleMatch('Clean Code Architecture', 'Clean Code Architecture Patterns'), '3-token title with extra candidate word rejected at 0.85 Jaccard');
 
     // 2. Volume / Series Number Protection
     check(hasConflictingVolume('Death Note Vol. 1', 'Death Note Vol. 2'), 'Detects conflicting volume numbers');
@@ -63,13 +77,29 @@ async function runTests() {
     check(isAuthorMatch('Colleen Hoover', ['Colleen Hoover']), 'Exact author matches');
     check(!isAuthorMatch('Colleen Hoover', ['Edith Wharton']), 'Rejects wrong author even for identical title');
 
-    // 4. Language Compatibility
+    // 4. Language Compatibility & Non-Latin Author Rules
     check(
         isStrictBookMatch(
             { title: '1984', author: 'George Orwell', language: 'English' },
             { title: '1984', authors: ['George Orwell'], languages: ['spa'] }
         ).match === false,
         'Rejects non-English edition when listing is English'
+    );
+    check(
+        isStrictBookMatch(
+            { title: 'Kafka on the Shore', author: 'Haruki Murakami', language: 'English' },
+            { title: 'Kafka on the shore', authors: ['村上春樹'], languages: [] },
+            { exactIsbnMatched: true }
+        ).match === true,
+        'Allows non-Latin author script when exact ISBN and title match'
+    );
+    check(
+        isStrictBookMatch(
+            { title: 'Kafka on the Shore', author: 'Haruki Murakami', language: 'English' },
+            { title: 'Kafka on the shore', authors: ['村上春樹'], languages: ['eng'] },
+            { exactIsbnMatched: false }
+        ).match === false,
+        'Rejects non-Latin author script when NOT an exact ISBN match'
     );
 
     // 5. ISBN Prioritization & HTTPS Upgrade
@@ -158,6 +188,46 @@ async function runTests() {
         language: 'English'
     });
     check(res3.status === 'UNRESOLVED', 'Rejects tiny 1x1 pixel / placeholder image responses');
+
+    // 8. Disk Cache Persistence (Save/Load Round-Trip, Missing File, Corrupt File)
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'quiro-cover-cache-test-'));
+    try {
+        const missingCachePath = path.join(tmpDir, 'nonexistent_cache.json');
+        const svcMissing = new CoverVerificationService({ fetchFn: mockFetchIsbnPriority, cacheFilePath: missingCachePath, minDelayMs: 0 });
+        check(svcMissing.cache.size === 0, 'Missing cache file initializes empty cache gracefully');
+
+        const corruptCachePath = path.join(tmpDir, 'corrupt_cache.json');
+        fs.writeFileSync(corruptCachePath, '{invalid-json!!!', 'utf8');
+        const svcCorrupt = new CoverVerificationService({ fetchFn: mockFetchIsbnPriority, cacheFilePath: corruptCachePath, minDelayMs: 0 });
+        check(svcCorrupt.cache.size === 0, 'Corrupt cache file is ignored gracefully');
+
+        const roundTripPath = path.join(tmpDir, 'roundtrip_cache.json');
+        let networkCalls = 0;
+        const countingFetch = async (url) => {
+            networkCalls++;
+            return mockFetchIsbnPriority(url);
+        };
+        const svcWriter = new CoverVerificationService({ fetchFn: countingFetch, cacheFilePath: roundTripPath, minDelayMs: 0 });
+        const writeRes = await svcWriter.resolveVerifiedCover({
+            title: 'Dune',
+            author: 'Frank Herbert',
+            isbn: '9780441172719',
+            language: 'English'
+        });
+        check(writeRes.status === 'VERIFIED' && fs.existsSync(roundTripPath), 'Successful resolution persists disk cache file');
+        const firstCalls = networkCalls;
+
+        const svcReader = new CoverVerificationService({ fetchFn: countingFetch, cacheFilePath: roundTripPath, minDelayMs: 0 });
+        const readRes = await svcReader.resolveVerifiedCover({
+            title: 'Dune',
+            author: 'Frank Herbert',
+            isbn: '9780441172719',
+            language: 'English'
+        });
+        check(readRes.status === 'VERIFIED' && readRes.coverUrl === writeRes.coverUrl && networkCalls === firstCalls, 'Reloaded disk cache serves verified cover with 0 network calls');
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
 
     console.log(`\nALL ${passed}/${passed} COVER VERIFICATION UNIT TESTS PASSED`);
 }

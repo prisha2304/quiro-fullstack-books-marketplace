@@ -20,6 +20,7 @@ const testEnvPath = path.join(__dirname, '../../.env.test');
 require('dotenv').config({ path: fs.existsSync(testEnvPath) ? testEnvPath : path.join(__dirname, '../../.env') });
 
 const AnalyticsService = require('../../services/analyticsService');
+const { pool } = require('../../config/db');
 
 async function runTargetedAnalyticsTests() {
     console.log('================================================================');
@@ -101,11 +102,49 @@ async function runTargetedAnalyticsTests() {
         // TEST 6: Marketplace-wide analytics without seller ID (Global)
         // -------------------------------------------------------------
         console.log('\n--- Test 6: Marketplace-wide analytics without seller ID ---');
+        const [[activeRow]] = await pool.query("SELECT COUNT(*) as c FROM books WHERE status = 'available'");
+        const [[inactiveRow]] = await pool.query("SELECT COUNT(*) as c FROM books WHERE status != 'available'");
+        const expectedActiveListings = parseInt(activeRow.c, 10);
+        const inactiveListings = parseInt(inactiveRow.c, 10);
+
         const globalMetrics = await AnalyticsService.getOverviewMetrics({ sellerId: null, dateRange: '30d' });
-        testAssert(globalMetrics.activeListings === 469, 'Global active listings is 469', `got: ${globalMetrics.activeListings}`);
-        testAssert(globalMetrics.totalOrders === 3, 'Global 30-day total orders is 3', `got: ${globalMetrics.totalOrders}`);
-        testAssert(globalMetrics.gmv === 4064.40, 'Global 30-day GMV is ₹4,064.40', `got: ₹${globalMetrics.gmv}`);
-        testAssert(globalMetrics.netRevenue === 4064.40, 'Global 30-day net revenue is ₹4,064.40', `got: ₹${globalMetrics.netRevenue}`);
+        testAssert(
+            globalMetrics.activeListings === expectedActiveListings,
+            `Global active listings matches available books (${expectedActiveListings})`,
+            `got: ${globalMetrics.activeListings}`
+        );
+        testAssert(
+            inactiveListings > 0 && globalMetrics.activeListings < expectedActiveListings + inactiveListings,
+            'Global active listings excludes non-available statuses (sold/swapped/reserved/unavailable)',
+            `active: ${globalMetrics.activeListings}, inactive: ${inactiveListings}`
+        );
+        const [[globalOrdersRow]] = await pool.query(`
+            SELECT
+                COUNT(*) as total_orders,
+                COALESCE(SUM(total_price), 0) as gmv,
+                COALESCE(SUM(CASE WHEN status NOT IN ('cancelled', 'refunded') THEN total_price ELSE 0 END), 0) as net_revenue
+            FROM orders
+            WHERE created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)
+        `);
+        const expectedTotalOrders = parseInt(globalOrdersRow.total_orders, 10);
+        const expectedGmv = parseFloat(parseFloat(globalOrdersRow.gmv).toFixed(2));
+        const expectedNetRevenue = parseFloat(parseFloat(globalOrdersRow.net_revenue).toFixed(2));
+
+        testAssert(
+            globalMetrics.totalOrders === expectedTotalOrders && globalMetrics.totalOrders >= 1,
+            `Global 30-day total orders matches orders table (${expectedTotalOrders})`,
+            `got: ${globalMetrics.totalOrders}`
+        );
+        testAssert(
+            Math.abs(globalMetrics.gmv - expectedGmv) < 0.01 && globalMetrics.gmv > s1.gmv,
+            `Global 30-day GMV matches orders table (₹${expectedGmv}) and exceeds Seller 1`,
+            `got: ₹${globalMetrics.gmv}`
+        );
+        testAssert(
+            Math.abs(globalMetrics.netRevenue - expectedNetRevenue) < 0.01 && globalMetrics.netRevenue <= globalMetrics.gmv,
+            `Global 30-day net revenue matches non-cancelled/refunded orders (₹${expectedNetRevenue})`,
+            `got: ₹${globalMetrics.netRevenue}`
+        );
 
         // -------------------------------------------------------------
         // TEST 7: Revenue time-series seller filtering

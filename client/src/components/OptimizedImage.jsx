@@ -26,6 +26,9 @@ const OptimizedImage = ({ src, alt = 'Book Cover', author = '', genre = '', clas
     } else if (url.startsWith('http://books.google.') || url.startsWith('http://covers.openlibrary.org')) {
       url = url.replace(/^http:\/\//i, 'https://');
     }
+    if (url.includes('covers.openlibrary.org/b/') && !url.includes('default=false')) {
+      url += (url.includes('?') ? '&' : '?') + 'default=false';
+    }
     if (url.includes('cloudinary.com') && !url.includes('/f_auto,q_auto/')) {
       return url.replace('/upload/', '/upload/f_auto,q_auto,w_600,c_limit/');
     }
@@ -38,45 +41,30 @@ const OptimizedImage = ({ src, alt = 'Book Cover', author = '', genre = '', clas
     setHasError(false);
   }, [normalizedSrc]);
 
-  // Attractive editorial literary book-cover fallback when URL is missing, invalid, or fails to load
+  // Clean, consistent unavailable-cover state when no genuine cover image is available
   if (hasError || !normalizedSrc) {
     return (
       <div
-        className={`relative overflow-hidden bg-gradient-to-br from-[#FBF8F3] via-[#F4ECE0] to-[#EAE0D0] border border-[#D8CBB8] rounded-lg flex flex-col items-center justify-between text-center p-3.5 text-stone-700 select-none shadow-inner ${className}`}
+        className={`w-full h-full bg-[#FAF9F6] border border-[#DCE2E8] rounded-lg flex flex-col items-center justify-center text-center p-3 text-stone-500 select-none ${className}`}
         style={style}
         role="img"
         aria-label={alt}
       >
-        <div className="absolute inset-y-0 left-0 w-1.5 bg-[#5E1B3A]/85" />
-        <div className="w-full pt-1">
-          <span className="text-[8px] font-bold tracking-[0.2em] text-[#5E1B3A]/75 uppercase block truncate">
-            {genre || 'QUIRO Edition'}
+        <BookOpen size={20} className="mb-1.5 text-stone-400 shrink-0" />
+        <span className="font-serif text-[11px] font-semibold text-slate-700 line-clamp-2 leading-snug px-1">
+          {alt || 'Book Cover Unavailable'}
+        </span>
+        {author && (
+          <span className="text-[9px] text-stone-400 line-clamp-1 mt-0.5 px-1">
+            {author}
           </span>
-          <div className="w-8 h-[1px] bg-[#C8A24D]/60 mx-auto mt-1.5" />
-        </div>
-        <div className="my-auto px-1.5 py-2 flex flex-col items-center">
-          <BookOpen size={18} className="mb-1.5 text-[#5E1B3A]/70 shrink-0" />
-          <span className="font-serif text-[11px] font-bold text-slate-900 line-clamp-3 leading-snug">
-            {alt || 'Literary Volume'}
-          </span>
-          {author && (
-            <span className="text-[9px] font-medium text-stone-600 line-clamp-1 mt-1">
-              {author}
-            </span>
-          )}
-        </div>
-        <div className="w-full pb-0.5">
-          <div className="w-8 h-[1px] bg-[#C8A24D]/60 mx-auto mb-1" />
-          <span className="text-[7px] font-extrabold tracking-[0.25em] text-[#5E1B3A]/70 uppercase">
-            QUIRO
-          </span>
-        </div>
+        )}
       </div>
     );
   }
 
   return (
-    <div className={`relative overflow-hidden bg-slate-50 flex items-center justify-center ${className}`}>
+    <div className={`relative w-full h-full overflow-hidden bg-[#FAF9F6] flex items-center justify-center ${className}`}>
       {!loaded && (
         <div className="absolute inset-0 bg-slate-100 animate-pulse flex items-center justify-center">
           <BookOpen size={20} className="text-slate-300" />
@@ -88,7 +76,14 @@ const OptimizedImage = ({ src, alt = 'Book Cover', author = '', genre = '', clas
         alt={alt}
         loading="lazy"
         decoding="async"
-        onLoad={() => setLoaded(true)}
+        onLoad={(e) => {
+          // Reject 1x1 transparent placeholder pixels (e.g. from external cover CDNs)
+          if (e.currentTarget.naturalWidth <= 1 || e.currentTarget.naturalHeight <= 1) {
+            setHasError(true);
+            return;
+          }
+          setLoaded(true);
+        }}
         onError={() => setHasError(true)}
         style={style}
         className={`w-full h-full object-contain transition-opacity duration-300 ${

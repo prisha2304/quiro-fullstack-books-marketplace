@@ -1,4 +1,5 @@
-const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 
 /**
  * Strict Book Cover Verification & Resolution Service
@@ -12,7 +13,20 @@ const BLOCKED_TITLE_MODIFIERS = [
     'study guide',
     'summary of',
     'analysis of',
+    'workbook',
     'workbook for',
+    'companion',
+    'companion to',
+    'companion guide',
+    'teachers guide',
+    'teacher guide',
+    'instructors manual',
+    'solution manual',
+    'solutions manual',
+    'unofficial guide',
+    'cliff notes',
+    'cliffsnotes',
+    'sparknotes',
     'reading guide',
     'book review',
     'movie tie in',
@@ -24,6 +38,12 @@ const BLOCKED_TITLE_MODIFIERS = [
     'notebook for'
 ];
 
+const GENERIC_SUBTITLE_WORDS = new Set([
+    'edition', 'series', 'volume', 'part', 'guide', 'revised', 'updated',
+    'anniversary', 'illustrated', 'complete', 'deluxe', 'classic', 'classics',
+    'collection', 'omnibus', 'abridged', 'unabridged', 'special'
+]);
+
 const STOP_WORDS = new Set(['the', 'a', 'an', 'of', 'and', 'in', 'on', 'for', 'to', 'by', 'with', 'at', 'from']);
 
 function stripEditionSuffix(title) {
@@ -32,6 +52,20 @@ function stripEditionSuffix(title) {
         .replace(/\s*\(Optimized\s+Title\)\s*$/i, '')
         .replace(/\s*\(CLRS\)\s*$/i, '')
         .trim();
+}
+
+/**
+ * Strip publisher/edition parentheticals from candidate titles (e.g., "(Penguin Classics)", "(Deluxe Edition)")
+ * while preserving volume/part/class/book indicators.
+ */
+function stripCandidateParentheticals(title) {
+    return String(title || '')
+        .replace(/\s*\((?!.*\b(?:vol(?:ume)?|part|class|book)\b)[^)]*\)\s*$/i, '')
+        .trim();
+}
+
+function hasNonLatinScript(str) {
+    return /[^\u0000-\u024F\s.,'"\-:;!?()&0-9]/.test(String(str || ''));
 }
 
 function normalizeText(str) {
@@ -143,14 +177,16 @@ function isAuthorMatch(bookAuthor, candidateAuthors = []) {
 
 /**
  * Verify title match: exact normalized title, exact main-title + subtitle,
- * or >= 0.85 meaningful token overlap without conflicting volume/modifiers.
+ * subtitle-after-colon / series-prefix match, or >= 0.75 Jaccard with 100% book coverage,
+ * without conflicting volume/modifiers.
  */
 function isTitleMatch(bookTitle, candidateTitle, candidateSubtitle = '') {
     const baseBook = stripEditionSuffix(bookTitle);
+    const cleanCand = stripCandidateParentheticals(candidateTitle);
     const normBook = normalizeText(baseBook);
-    const normCand = normalizeText(candidateTitle);
+    const normCand = normalizeText(cleanCand);
     const normCandFull = candidateSubtitle
-        ? normalizeText(`${candidateTitle} ${candidateSubtitle}`)
+        ? normalizeText(`${cleanCand} ${candidateSubtitle}`)
         : normCand;
 
     if (!normBook || !normCand) return false;
@@ -163,16 +199,33 @@ function isTitleMatch(bookTitle, candidateTitle, candidateSubtitle = '') {
     const stripLeadingArticle = (s) => s.replace(/^(the|a|an)\s+/i, '').trim();
     if (stripLeadingArticle(normCand) === stripLeadingArticle(normBook)) return true;
 
-    // Exact prefix with subtitle separator (e.g. "Dune" vs "Dune: Deluxe Edition" or "Mistborn: The Final Empire" vs "Mistborn")
-    const mainCand = normalizeText(String(candidateTitle || '').split(':')[0]);
-    const mainBook = normalizeText(String(baseBook || '').split(':')[0]);
-    if (mainCand && mainBook && (normCand === mainBook || mainBook === normCand || mainCand === normBook)) {
-        return true;
+    // Exact prefix or subtitle match around ":" (e.g. "Dune" vs "Dune: Deluxe Edition" or "Mistborn: The Final Empire" vs "The Final Empire")
+    const candParts = String(cleanCand || '').split(':').map(normalizeText).filter(Boolean);
+    const bookParts = String(baseBook || '').split(':').map(normalizeText).filter(Boolean);
+    if (bookParts.length > 0 && candParts.length > 0) {
+        if (candParts[0] === normBook || bookParts[0] === normCand) return true;
+        // Match subtitle after colon only when it has >= 2 meaningful non-generic tokens (e.g. "The Final Empire")
+        if (bookParts[1]) {
+            const subMeaningful = tokenize(bookParts[1], true).filter(t => !GENERIC_SUBTITLE_WORDS.has(t));
+            if (subMeaningful.length >= 2 && (bookParts[1] === normCand || stripLeadingArticle(bookParts[1]) === stripLeadingArticle(normCand))) {
+                return true;
+            }
+        }
     }
 
-    // Token overlap check (strict >= 0.85)
+    // Series connector match (e.g. "Percy Jackson and the Lightning Thief" vs "The Lightning Thief")
+    const andTheIdx = normBook.indexOf(' and the ');
+    if (andTheIdx > 0) {
+        const afterAndThe = normBook.slice(andTheIdx + 5).trim(); // "the ..."
+        const afterMeaningful = tokenize(afterAndThe, true).filter(t => !GENERIC_SUBTITLE_WORDS.has(t));
+        if (afterMeaningful.length >= 2 && (normCand === afterAndThe || stripLeadingArticle(normCand) === stripLeadingArticle(afterAndThe))) {
+            return true;
+        }
+    }
+
+    // Token overlap check (strict: 100% book tokens covered & Jaccard >= 0.85)
     const bookTokens = tokenize(baseBook, true);
-    const candTokens = tokenize(candidateTitle, true);
+    const candTokens = tokenize(cleanCand, true);
     if (bookTokens.length === 0 || candTokens.length === 0) return false;
 
     const bookSet = new Set(bookTokens);
@@ -185,7 +238,7 @@ function isTitleMatch(bookTitle, candidateTitle, candidateSubtitle = '') {
     const jaccard = intersection / union;
     const bookCoverage = intersection / bookSet.size;
 
-    return bookCoverage === 1 && jaccard >= 0.75;
+    return bookCoverage === 1 && jaccard >= 0.85;
 }
 
 function isLanguageCompatible(bookLanguage, candidateLanguages) {
@@ -203,13 +256,17 @@ function isLanguageCompatible(bookLanguage, candidateLanguages) {
     return langs.some(l => l.startsWith(bLang.slice(0, 2)));
 }
 
-function isStrictBookMatch(book, candidate) {
+function isStrictBookMatch(book, candidate, { exactIsbnMatched = false } = {}) {
     if (!book || !candidate) return { match: false, reason: 'missing_input' };
     if (!isTitleMatch(book.title, candidate.title, candidate.subtitle)) {
         return { match: false, reason: 'title_mismatch' };
     }
     if (!isAuthorMatch(book.author, candidate.authors)) {
-        return { match: false, reason: 'author_mismatch' };
+        // On an exact ISBN match where title already matched, allow non-Latin author scripts (e.g. 村上春樹 for Haruki Murakami)
+        const candAuthors = Array.isArray(candidate.authors) ? candidate.authors : [];
+        if (!(exactIsbnMatched && candAuthors.some(hasNonLatinScript))) {
+            return { match: false, reason: 'author_mismatch' };
+        }
     }
     if (!isLanguageCompatible(book.language || 'English', candidate.languages)) {
         return { match: false, reason: 'language_mismatch' };
@@ -226,9 +283,57 @@ class CoverVerificationService {
     constructor(options = {}) {
         this.fetchFn = options.fetchFn || globalThis.fetch;
         this.cache = new Map();
-        this.minDelayMs = options.minDelayMs ?? 180;
+        this.cacheFilePath = options.cacheFilePath || null;
+        this.minDelayMs = options.minDelayMs ?? 240;
         this.lastRequestAt = 0;
         this._throttleChain = Promise.resolve();
+        this._loadDiskCache();
+    }
+
+    _loadDiskCache() {
+        if (!this.cacheFilePath) return;
+        try {
+            if (fs.existsSync(this.cacheFilePath)) {
+                const raw = JSON.parse(fs.readFileSync(this.cacheFilePath, 'utf8'));
+                if (raw && typeof raw === 'object') {
+                    for (const [k, v] of Object.entries(raw)) {
+                        this.cache.set(k, v);
+                    }
+                }
+            }
+        } catch {
+            // Ignore corrupt cache file
+        }
+    }
+
+    saveDiskCache() {
+        if (!this.cacheFilePath) return;
+        try {
+            fs.mkdirSync(path.dirname(this.cacheFilePath), { recursive: true });
+            const obj = Object.fromEntries(this.cache.entries());
+            fs.writeFileSync(this.cacheFilePath, JSON.stringify(obj, null, 2));
+        } catch {
+            // Non-blocking
+        }
+    }
+
+    async _saveDiskCacheAsync() {
+        if (!this.cacheFilePath) return;
+        try {
+            await fs.promises.mkdir(path.dirname(this.cacheFilePath), { recursive: true });
+            const obj = Object.fromEntries(this.cache.entries());
+            await fs.promises.writeFile(this.cacheFilePath, JSON.stringify(obj, null, 2));
+        } catch {
+            // Non-blocking
+        }
+    }
+
+    async _cacheAndPersist(cacheKey, entry) {
+        this.cache.set(cacheKey, entry);
+        if (this.cacheFilePath && entry && entry.status === 'VERIFIED') {
+            await this._saveDiskCacheAsync();
+        }
+        return entry;
     }
 
     async throttle() {
@@ -400,7 +505,7 @@ class CoverVerificationService {
         // 1. Exact ISBN verification via Open Library Books API + Cover Check
         if (cleanIsbn) {
             const olIsbnMeta = await this.lookupOpenLibraryIsbn(cleanIsbn);
-            if (olIsbnMeta && isStrictBookMatch(book, olIsbnMeta).match && olIsbnMeta.coverUrl) {
+            if (olIsbnMeta && isStrictBookMatch(book, olIsbnMeta, { exactIsbnMatched: true }).match && olIsbnMeta.coverUrl) {
                 const imgCheck = await this.verifyImageUrl(olIsbnMeta.coverUrl);
                 if (imgCheck.ok) {
                     const out = {
@@ -411,15 +516,14 @@ class CoverVerificationService {
                         verifiedAt,
                         reason: 'exact_isbn_metadata_and_image_verified'
                     };
-                    this.cache.set(cacheKey, out);
-                    return out;
+                    return this._cacheAndPersist(cacheKey, out);
                 }
             }
 
             // Try Google Books exact ISBN verification
             const gbIsbnCandidates = await this.searchGoogleBooks({ isbn: cleanIsbn });
             for (const cand of gbIsbnCandidates) {
-                if (cand.coverUrl && isStrictBookMatch(book, cand).match) {
+                if (cand.coverUrl && isStrictBookMatch(book, cand, { exactIsbnMatched: true }).match) {
                     const imgCheck = await this.verifyImageUrl(cand.coverUrl);
                     if (imgCheck.ok) {
                         const out = {
@@ -487,14 +591,14 @@ class CoverVerificationService {
             verifiedAt,
             reason: 'no_strictly_verified_cover_found'
         };
-        this.cache.set(cacheKey, unresolved);
-        return unresolved;
+        return this._cacheAndPersist(cacheKey, unresolved);
     }
 }
 
 module.exports = {
     CoverVerificationService,
     stripEditionSuffix,
+    stripCandidateParentheticals,
     normalizeText,
     isTitleMatch,
     isAuthorMatch,

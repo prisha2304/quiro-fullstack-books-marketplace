@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const { pool } = require('../config/db');
 const {
     CoverVerificationService,
@@ -48,9 +49,34 @@ async function runWithConcurrency(items, worker, concurrency = 6) {
     return results;
 }
 
-async function auditAndFixCatalog({ dryRun = false, reportPath = null } = {}) {
+function validateAuditSafetyGuard({ dbName, dryRun = false, confirmProduction = false }) {
+    const mode = dryRun ? 'DRY-RUN' : 'APPLY';
+    console.log(`Connected database: ${dbName || '(none)'} | Mode: ${mode}`);
+
+    if (dryRun && confirmProduction) {
+        throw new Error(
+            '[SAFETY GUARD ABORT] Cannot combine --dry-run and --confirm-production. Choose one mode explicitly.'
+        );
+    }
+
+    if (dbName !== 'quiro') {
+        throw new Error(
+            `[SAFETY GUARD ABORT] Connected database is '${dbName || 'unknown'}', but this audit script is strictly restricted to 'quiro'. No queries or updates were executed.`
+        );
+    }
+
+    if (!dryRun && !confirmProduction) {
+        throw new Error(
+            `[SAFETY GUARD ABORT] APPLY mode on 'quiro' requires explicit '--confirm-production' flag. Use '--dry-run' to preview without writes, or pass '--confirm-production' to apply cover_image updates.`
+        );
+    }
+}
+
+async function auditAndFixCatalog({ dryRun = false, confirmProduction = false, reportPath = null } = {}) {
     const [dbRows] = await pool.execute('SELECT DATABASE() db');
-    const dbName = dbRows[0].db;
+    const dbName = dbRows[0]?.db || null;
+    validateAuditSafetyGuard({ dbName, dryRun, confirmProduction });
+
     console.log(`\n=== FULL CATALOG COVER AUDIT (${dryRun ? 'DRY RUN' : 'APPLY'}) on DB: ${dbName} ===`);
 
     const [books] = await pool.execute(
@@ -58,7 +84,10 @@ async function auditAndFixCatalog({ dryRun = false, reportPath = null } = {}) {
     );
     console.log(`Total catalog rows to audit: ${books.length}`);
 
-    const verifier = new CoverVerificationService({ minDelayMs: 220 });
+    const verifier = new CoverVerificationService({
+        minDelayMs: 220,
+        cacheFilePath: path.join(os.tmpdir(), 'quiro_cover_verification_cache.json')
+    });
 
     // Group by (baseTitle, author) to avoid redundant API calls across editions
     const groups = new Map();
@@ -230,6 +259,7 @@ async function auditAndFixCatalog({ dryRun = false, reportPath = null } = {}) {
         }
     }, 3);
 
+    verifier.saveDiskCache();
     const coveragePct = ((stats.verifiedExact / Math.max(1, stats.totalBooks)) * 100).toFixed(2);
     const summary = { ...stats, coveragePercentage: `${coveragePct}%` };
 
@@ -245,18 +275,19 @@ async function auditAndFixCatalog({ dryRun = false, reportPath = null } = {}) {
 
 if (require.main === module) {
     const dryRun = process.argv.includes('--dry-run');
+    const confirmProduction = process.argv.includes('--confirm-production');
     const reportArgIdx = process.argv.indexOf('--report');
     const reportPath = reportArgIdx >= 0 ? process.argv[reportArgIdx + 1] : null;
-    auditAndFixCatalog({ dryRun, reportPath })
+    auditAndFixCatalog({ dryRun, confirmProduction, reportPath })
         .then(async () => {
             await pool.end();
             process.exit(0);
         })
         .catch(async (err) => {
-            console.error('Audit fatal error:', err);
+            console.error('Audit aborted:', err.message || err);
             await pool.end();
             process.exit(1);
         });
 }
 
-module.exports = { auditAndFixCatalog };
+module.exports = { auditAndFixCatalog, validateAuditSafetyGuard };

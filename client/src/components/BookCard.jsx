@@ -47,7 +47,7 @@ const BookCard = ({ book }) => {
             alt={book.title}
             author={book.author}
             genre={book.genre}
-            className="max-h-full max-w-full object-contain drop-shadow-sm transition-transform duration-300 group-hover:scale-[1.04]"
+            className="w-full h-full drop-shadow-sm transition-transform duration-300 group-hover:scale-[1.04]"
           />
         </Link>
         

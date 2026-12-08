@@ -68,17 +68,53 @@ async function runPhase17Tests() {
         const allBooks = await Book.findAll({ limit: 10 });
         assert(allBooks.books.length > 0, 'Book.findAll returns active book listings');
 
-        const fictionBooks = await Book.findAll({ genre: 'Fiction', limit: 10 });
-        assert(fictionBooks.books.length > 0 && fictionBooks.books.every(b => b.genre === 'Fiction'), 'Genre filtering returns matching books only');
+        const [fictionSubgenres] = await pool.execute('SELECT name FROM categories WHERE parent_category = ?', ['Fiction']);
+        const allowedFictionGenres = new Set(['Fiction', ...fictionSubgenres.map(r => r.name)]);
+        const fictionBooks = await Book.findAll({ genre: 'Fiction', limit: 50 });
+        assert(
+            fictionBooks.books.length > 0 &&
+            fictionBooks.books.every(b => allowedFictionGenres.has(b.genre)) &&
+            !fictionBooks.books.some(b => ['Computer Science', 'Mathematics', 'Medical', 'Engineering'].includes(b.genre)),
+            'Parent genre filtering includes Fiction/child subgenres and excludes unrelated genres',
+            `Returned genres: ${[...new Set(fictionBooks.books.map(b => b.genre))].join(', ')}`
+        );
+
+        const [leafRows] = await pool.execute(`
+            SELECT b.genre
+            FROM books b
+            WHERE b.status = 'available'
+              AND b.genre IS NOT NULL
+              AND b.genre != ''
+              AND NOT EXISTS (
+                  SELECT 1 FROM categories c
+                  WHERE c.parent_category = b.genre AND c.name != b.genre
+              )
+            GROUP BY b.genre
+            ORDER BY COUNT(*) DESC
+            LIMIT 1
+        `);
+        const dynamicLeafGenre = leafRows[0]?.genre;
+        assert(Boolean(dynamicLeafGenre), 'Identified non-empty leaf genre dynamically', `Genre: ${dynamicLeafGenre}`);
+        const leafGenreBooks = await Book.findAll({ genre: dynamicLeafGenre, limit: 10 });
+        assert(
+            leafGenreBooks.books.length > 0 && leafGenreBooks.books.every(b => b.genre === dynamicLeafGenre),
+            'Leaf genre filtering returns exact matching genre only',
+            `Genre: ${dynamicLeafGenre}, Count: ${leafGenreBooks.books.length}`
+        );
 
         // -------------------------------------------------------------------------
         // PART 3: Catalog & Cover Image Integrity
         // -------------------------------------------------------------------------
         console.log('\n--- PART 3: Catalog Cover Image Integrity ---');
-        const [nullCovers] = await pool.execute('SELECT COUNT(*) as c FROM books WHERE cover_image IS NULL OR cover_image = ""');
-        assert(nullCovers[0].c === 0, 'Zero null or empty cover images in catalog', `Count: ${nullCovers[0].c}`);
+        const [verifiedCovers] = await pool.execute('SELECT COUNT(*) as c FROM books WHERE cover_image IS NOT NULL AND cover_image != ""');
+        assert(verifiedCovers[0].c > 0, 'Catalog contains verified non-empty cover images (empty covers permitted)', `Count: ${verifiedCovers[0].c}`);
 
-        const [unsplashCovers] = await pool.execute('SELECT COUNT(*) as c FROM books WHERE cover_image LIKE "%unsplash%"');
+        const [badSchemeCovers] = await pool.execute(
+            'SELECT COUNT(*) as c FROM books WHERE cover_image IS NOT NULL AND cover_image != "" AND cover_image NOT LIKE "https://%" AND cover_image NOT LIKE "/uploads/%"'
+        );
+        assert(badSchemeCovers[0].c === 0, 'Zero non-HTTPS/invalid-scheme cover URLs in catalog', `Count: ${badSchemeCovers[0].c}`);
+
+        const [unsplashCovers] = await pool.execute('SELECT COUNT(*) as c FROM books WHERE cover_image LIKE "%unsplash%" OR cover_image LIKE "%placeholder%"');
         assert(unsplashCovers[0].c === 0, 'Zero external placeholder images in catalog', `Count: ${unsplashCovers[0].c}`);
 
         // -------------------------------------------------------------------------
