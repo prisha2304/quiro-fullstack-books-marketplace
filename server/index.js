@@ -155,7 +155,10 @@ const cspDirectives = {
         'blob:',
         'https://res.cloudinary.com',
         'https://*.googleusercontent.com',
-        'https://checkout.razorpay.com'
+        'https://checkout.razorpay.com',
+        'https://covers.openlibrary.org',
+        'https://archive.org',
+        'https://*.archive.org'
     ],
     connectSrc:     [
         "'self'",

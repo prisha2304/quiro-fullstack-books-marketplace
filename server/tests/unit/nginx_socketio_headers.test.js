@@ -92,6 +92,9 @@ async function runNginxConfigTests() {
     check('/ location: CSP img-src includes res.cloudinary.com', rb.includes('https://res.cloudinary.com'));
     check('/ location: CSP img-src includes *.googleusercontent.com', rb.includes('https://*.googleusercontent.com'));
     check('/ location: CSP img-src includes checkout.razorpay.com', rb.includes('https://checkout.razorpay.com'));
+    check('/ location: CSP img-src includes covers.openlibrary.org', rb.includes('https://covers.openlibrary.org'));
+    check('/ location: CSP img-src includes archive.org', rb.includes('https://archive.org'));
+    check('/ location: CSP img-src includes *.archive.org', rb.includes('https://*.archive.org'));
     check('/ location: CSP connect-src includes www.googleapis.com', rb.includes('https://www.googleapis.com'));
     check('/ location: CSP connect-src includes api.razorpay.com', rb.includes('https://api.razorpay.com'));
     check('/ location: CSP connect-src includes api.cloudinary.com', rb.includes('https://api.cloudinary.com'));

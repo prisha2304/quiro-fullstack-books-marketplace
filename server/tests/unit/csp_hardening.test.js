@@ -78,9 +78,12 @@ async function runCspTests() {
     // style-src must include fonts.googleapis.com
     check("style-src includes 'fonts.googleapis.com'", indexSource.includes("'https://fonts.googleapis.com'"));
 
-    // img-src must include Cloudinary and Google avatars
+    // img-src must include Cloudinary, Google avatars, Open Library covers & archive.org redirect targets
     check("img-src includes 'res.cloudinary.com'", indexSource.includes("'https://res.cloudinary.com'"));
     check("img-src includes '*.googleusercontent.com'", indexSource.includes("'https://*.googleusercontent.com'"));
+    check("img-src includes 'covers.openlibrary.org'", indexSource.includes("'https://covers.openlibrary.org'"));
+    check("img-src includes 'archive.org'", indexSource.includes("'https://archive.org'"));
+    check("img-src includes '*.archive.org'", indexSource.includes("'https://*.archive.org'"));
 
     // img-src allows data: for inline SVG fallbacks and blob:
     check("img-src includes 'data:'", indexSource.includes("'data:'"));
@@ -135,6 +138,10 @@ async function runCspTests() {
         check('CSP header contains fonts.gstatic.com in font-src', cspHeader.includes('fonts.gstatic.com'));
         check('CSP header contains res.cloudinary.com in img-src', cspHeader.includes('res.cloudinary.com'));
         check('CSP header contains *.googleusercontent.com in img-src', cspHeader.includes('*.googleusercontent.com'));
+        check('CSP header contains covers.openlibrary.org in img-src', cspHeader.includes('https://covers.openlibrary.org'));
+        check('CSP header contains archive.org in img-src', cspHeader.includes('https://archive.org'));
+        check('CSP header contains *.archive.org in img-src', cspHeader.includes('https://*.archive.org'));
+        check('CSP header does not use wildcard img-src *', !/img-src[^;]*\s\*/.test(cspHeader));
         check('CSP header contains www.googleapis.com in connect-src', cspHeader.includes('www.googleapis.com'));
         check('CSP header contains accounts.google.com in connect-src', cspHeader.includes('https://accounts.google.com'));
         check('CSP header contains accounts.google.com in frame-src', cspHeader.includes('https://accounts.google.com'));
@@ -153,6 +160,20 @@ async function runCspTests() {
     } finally {
         await new Promise(resolve => server.close(resolve));
     }
+
+    // ── 3. Vercel Frontend CSP Configuration (client/vercel.json) ─────────────
+    console.log('\n--- 3. Vercel Frontend CSP Check (client/vercel.json) ---');
+    const vercelConfigPath = path.join(__dirname, '../../../client/vercel.json');
+    const vercelConfig = JSON.parse(fs.readFileSync(vercelConfigPath, 'utf8'));
+    const vercelHeaders = vercelConfig.headers?.[0]?.headers || [];
+    const vercelCsp = vercelHeaders.find(h => h.key === 'Content-Security-Policy')?.value || '';
+    check('client/vercel.json defines Content-Security-Policy', vercelCsp.length > 0);
+    check('Vercel CSP img-src allows https://covers.openlibrary.org', vercelCsp.includes('https://covers.openlibrary.org'));
+    check('Vercel CSP img-src allows https://archive.org', vercelCsp.includes('https://archive.org'));
+    check('Vercel CSP img-src allows https://*.archive.org', vercelCsp.includes('https://*.archive.org'));
+    check('Vercel CSP img-src retains res.cloudinary.com and *.googleusercontent.com', vercelCsp.includes('https://res.cloudinary.com') && vercelCsp.includes('https://*.googleusercontent.com'));
+    check('Vercel CSP img-src does not use wildcard *', !/img-src[^;]*\s\*/.test(vercelCsp));
+    check("Vercel CSP retains object-src 'none' and base-uri 'self'", vercelCsp.includes("object-src 'none'") && vercelCsp.includes("base-uri 'self'"));
 
     // ── Summary ───────────────────────────────────────────────────────────────
     console.log('\n============================================================');
