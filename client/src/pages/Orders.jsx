@@ -158,7 +158,7 @@ const Orders = () => {
                   {(order.items || []).map(item => (
                     <div key={item.id} className="flex items-center gap-3.5">
                       <div className="w-12 h-16 rounded-lg bg-slate-50 border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center p-0.5">
-                        <OptimizedImage src={item.cover_image} alt={item.title} className="w-full h-full object-contain" />
+                        <OptimizedImage src={item.cover_image} alt={item.title} author={item.author} genre={item.genre} className="w-full h-full object-contain" />
                       </div>
                       <div className="flex-grow min-w-0">
                         <h4 className="text-xs font-bold text-slate-900 truncate">{item.title}</h4>

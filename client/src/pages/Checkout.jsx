@@ -566,6 +566,8 @@ const Checkout = () => {
                     <OptimizedImage 
                       src={item.cover_image} 
                       alt={item.title}
+                      author={item.author}
+                      genre={item.genre}
                       className="w-full h-full object-contain" 
                     />
                   </div>

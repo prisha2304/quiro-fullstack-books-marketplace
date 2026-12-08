@@ -337,7 +337,9 @@ const Navbar = () => {
                       <OptimizedImage 
                         src={book.cover_image} 
                         alt={book.title}
-                        className="w-8 aspect-[2/3] object-cover rounded shadow-2xs shrink-0 bg-stone-100" 
+                        author={book.author}
+                        genre={book.genre}
+                        className="w-8 aspect-[2/3] rounded shadow-2xs shrink-0 bg-stone-100"
                       />
                       <div className="min-w-0 flex-grow">
                         <p className="text-xs font-bold text-slate-800 truncate">{book.title}</p>

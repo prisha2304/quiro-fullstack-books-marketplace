@@ -72,7 +72,119 @@ function validateAuditSafetyGuard({ dbName, dryRun = false, confirmProduction = 
     }
 }
 
-async function auditAndFixCatalog({ dryRun = false, confirmProduction = false, reportPath = null } = {}) {
+function decideCoverAction({
+    prevUrl = '',
+    prevIsPlaceholder = false,
+    resolved = { status: 'UNRESOLVED' },
+    existingCheck = null,
+    allowClearInvalid = false
+}) {
+    const cleanPrev = String(prevUrl || '').trim();
+
+    if (resolved && resolved.status === 'VERIFIED' && resolved.coverUrl) {
+        if (cleanPrev === resolved.coverUrl) {
+            return { action: 'KEEP', newUrl: cleanPrev, status: 'VERIFIED_EXACT', source: resolved.source };
+        }
+        if (cleanPrev && !prevIsPlaceholder && existingCheck && existingCheck.ok) {
+            return {
+                action: 'KEEP',
+                newUrl: cleanPrev,
+                status: 'PRESERVED_EXISTING_VERIFIED_COVER',
+                source: 'existing-url-verified'
+            };
+        }
+        return {
+            action: 'SET',
+            newUrl: resolved.coverUrl,
+            status: prevIsPlaceholder ? 'FIXED_PLACEHOLDER' : 'CORRECTED_COVER',
+            source: resolved.source
+        };
+    }
+
+    // External resolution is UNRESOLVED
+    if (!cleanPrev) {
+        return { action: 'KEEP', newUrl: '', status: 'MISSING_FALLBACK', source: null };
+    }
+
+    if (prevIsPlaceholder) {
+        if (allowClearInvalid) {
+            return { action: 'CLEAR', newUrl: '', status: 'PLACEHOLDER_CLEARED_TO_FALLBACK', source: null };
+        }
+        return { action: 'KEEP', newUrl: cleanPrev, status: 'PLACEHOLDER_PRESERVED_REQUIRES_CLEAR_FLAG', source: null };
+    }
+
+    if (existingCheck && existingCheck.ok) {
+        return {
+            action: 'KEEP',
+            newUrl: cleanPrev,
+            status: 'PRESERVED_REACHABLE_COVER',
+            source: 'existing-url-verified'
+        };
+    }
+
+    if (existingCheck && existingCheck.classification === 'CONFIRMED_INVALID') {
+        if (allowClearInvalid) {
+            return {
+                action: 'CLEAR',
+                newUrl: '',
+                status: 'CONFIRMED_INVALID_CLEARED_TO_FALLBACK',
+                reason: existingCheck.reason || 'confirmed_invalid_image',
+                source: null
+            };
+        }
+        return {
+            action: 'KEEP',
+            newUrl: cleanPrev,
+            status: 'CONFIRMED_INVALID_PRESERVED_REQUIRES_CLEAR_FLAG',
+            reason: existingCheck.reason || 'confirmed_invalid_image',
+            source: null
+        };
+    }
+
+    // TEMPORARY_UNAVAILABLE or inconclusive check: NEVER clear existing cover_image
+    return {
+        action: 'KEEP',
+        newUrl: cleanPrev,
+        status: 'INCONCLUSIVE_VERIFICATION_PRESERVED',
+        reason: (existingCheck && existingCheck.reason) || (resolved && resolved.reason) || 'temporary_unavailable',
+        source: 'existing-url-preserved'
+    };
+}
+
+function applyAuditStats(stats, status) {
+    switch (status) {
+        case 'VERIFIED_EXACT':
+        case 'PRESERVED_EXISTING_VERIFIED_COVER':
+        case 'PRESERVED_REACHABLE_COVER':
+            stats.verifiedExact++;
+            break;
+        case 'CORRECTED_COVER':
+        case 'FIXED_PLACEHOLDER':
+            stats.corrected++;
+            stats.verifiedExact++;
+            break;
+        case 'INCONCLUSIVE_VERIFICATION_PRESERVED':
+        case 'CONFIRMED_INVALID_PRESERVED_REQUIRES_CLEAR_FLAG':
+        case 'PLACEHOLDER_PRESERVED_REQUIRES_CLEAR_FLAG':
+            stats.uncertain++;
+            break;
+        case 'CONFIRMED_INVALID_CLEARED_TO_FALLBACK':
+        case 'PLACEHOLDER_CLEARED_TO_FALLBACK':
+            stats.brokenRemoved++;
+            stats.missingOrFallback++;
+            break;
+        case 'SYNTHETIC_FALLBACK':
+            stats.syntheticSkipped++;
+            stats.missingOrFallback++;
+            break;
+        case 'MISSING_FALLBACK':
+        default:
+            stats.missingOrFallback++;
+            break;
+    }
+}
+
+async function auditAndFixCatalog({ dryRun = false, confirmProduction = false, allowClearInvalid = false, reportPath = null } = {}) {
     const [dbRows] = await pool.execute('SELECT DATABASE() db');
     const dbName = dbRows[0]?.db || null;
     validateAuditSafetyGuard({ dbName, dryRun, confirmProduction });
@@ -89,11 +201,12 @@ async function auditAndFixCatalog({ dryRun = false, confirmProduction = false, r
         cacheFilePath: path.join(os.tmpdir(), 'quiro_cover_verification_cache.json')
     });
 
-    // Group by (baseTitle, author) to avoid redundant API calls across editions
+    // Group by (baseTitle, author, cleanIsbn) so rows with real ISBNs never share a synthetic ISBN group
     const groups = new Map();
     for (const b of books) {
         const baseTitle = stripEditionSuffix(b.title);
-        const key = `${baseTitle.toLowerCase()}||${(b.author || '').toLowerCase()}`;
+        const cleanIsbn = String(b.isbn || '').replace(/[^0-9Xx]/g, '');
+        const key = `${baseTitle.toLowerCase()}||${(b.author || '').toLowerCase()}||${cleanIsbn}`;
         if (!groups.has(key)) {
             groups.set(key, {
                 sample: b,
@@ -104,7 +217,7 @@ async function auditAndFixCatalog({ dryRun = false, confirmProduction = false, r
         groups.get(key).rows.push(b);
     }
 
-    console.log(`Unique (baseTitle, author) groups: ${groups.size}`);
+    console.log(`Unique (baseTitle, author, isbn) groups: ${groups.size}`);
 
     const groupList = [...groups.values()];
     let completedGroups = 0;
@@ -127,19 +240,22 @@ async function auditAndFixCatalog({ dryRun = false, confirmProduction = false, r
 
         if (SYNTHETIC_SKIP_TITLES.has(baseLower)) {
             for (const row of grp.rows) {
-                if (row.cover_image && !dryRun) {
+                const hadCover = Boolean((row.cover_image || '').trim());
+                if (allowClearInvalid && hadCover && !dryRun) {
                     await pool.execute('UPDATE books SET cover_image = ? WHERE id = ?', ['', row.id]);
                 }
-                stats.syntheticSkipped++;
-                stats.missingOrFallback++;
+                const syntheticStatus = (hadCover && !allowClearInvalid)
+                    ? 'PLACEHOLDER_PRESERVED_REQUIRES_CLEAR_FLAG'
+                    : 'SYNTHETIC_FALLBACK';
+                applyAuditStats(stats, syntheticStatus);
                 auditEntries.push({
                     id: row.id,
                     title: row.title,
                     author: row.author,
                     isbn: row.isbn || null,
                     previousUrl: row.cover_image || '',
-                    newUrl: '',
-                    status: 'SYNTHETIC_FALLBACK',
+                    newUrl: (hadCover && !allowClearInvalid) ? row.cover_image : '',
+                    status: syntheticStatus,
                     source: null
                 });
             }
@@ -160,7 +276,7 @@ async function auditAndFixCatalog({ dryRun = false, confirmProduction = false, r
 
             if (resolved.status === 'VERIFIED' && resolved.coverUrl) {
                 if (prevUrl === resolved.coverUrl) {
-                    stats.verifiedExact++;
+                    applyAuditStats(stats, 'VERIFIED_EXACT');
                     auditEntries.push({
                         id: row.id,
                         title: row.title,
@@ -184,74 +300,57 @@ async function auditAndFixCatalog({ dryRun = false, confirmProduction = false, r
                         }
                     }
 
-                    if (keepExisting) {
-                        stats.verifiedExact++;
-                        auditEntries.push({
-                            id: row.id,
-                            title: row.title,
-                            author: row.author,
-                            isbn: row.isbn || null,
-                            previousUrl: prevUrl,
-                            newUrl: prevUrl,
-                            status: 'VERIFIED_EXACT',
-                            source: 'openlibrary-existing-id'
-                        });
-                    } else {
-                        if (!dryRun) {
-                            await pool.execute('UPDATE books SET cover_image = ? WHERE id = ?', [resolved.coverUrl, row.id]);
-                        }
-                        stats.corrected++;
-                        stats.verifiedExact++;
-                        auditEntries.push({
-                            id: row.id,
-                            title: row.title,
-                            author: row.author,
-                            isbn: row.isbn || null,
-                            previousUrl: prevUrl,
-                            newUrl: resolved.coverUrl,
-                            status: prevIsPlaceholder ? 'FIXED_PLACEHOLDER' : 'CORRECTED_COVER',
-                            source: resolved.source
-                        });
-                    }
-                }
-            } else {
-                // No strictly verified cover found
-                if (prevIsPlaceholder) {
-                    if (prevUrl !== '' && !dryRun) {
-                        await pool.execute('UPDATE books SET cover_image = ? WHERE id = ?', ['', row.id]);
-                    }
-                    stats.missingOrFallback++;
+                if (keepExisting) {
+                    applyAuditStats(stats, 'VERIFIED_EXACT');
                     auditEntries.push({
                         id: row.id,
                         title: row.title,
                         author: row.author,
                         isbn: row.isbn || null,
                         previousUrl: prevUrl,
-                        newUrl: '',
-                        status: 'MISSING_FALLBACK',
-                        source: null
+                        newUrl: prevUrl,
+                        status: 'VERIFIED_EXACT',
+                        source: 'openlibrary-existing-id'
                     });
                 } else {
-                    // Existing non-placeholder URL could NOT be strictly verified against metadata ->
-                    // Do NOT accept an unverified URL just because it loads; clear to clean fallback!
-                    if (prevUrl !== '' && !dryRun) {
-                        await pool.execute('UPDATE books SET cover_image = ? WHERE id = ?', ['', row.id]);
+                    const existingCheck = (prevUrl && !prevIsPlaceholder) ? await verifier.verifyImageUrl(prevUrl) : null;
+                    const decision = decideCoverAction({ prevUrl, prevIsPlaceholder, resolved, existingCheck, allowClearInvalid });
+                    if (decision.action === 'SET' && !dryRun) {
+                        await pool.execute('UPDATE books SET cover_image = ? WHERE id = ?', [decision.newUrl, row.id]);
                     }
-                    stats.uncertain++;
-                    stats.missingOrFallback++;
+                    applyAuditStats(stats, decision.status);
                     auditEntries.push({
                         id: row.id,
                         title: row.title,
                         author: row.author,
                         isbn: row.isbn || null,
                         previousUrl: prevUrl,
-                        newUrl: '',
-                        status: 'UNVERIFIED_CLEARED_TO_FALLBACK',
-                        reason: resolved.reason || 'no_strictly_verified_cover_found',
-                        source: null
+                        newUrl: decision.newUrl,
+                        status: decision.status,
+                        source: decision.source
                     });
                 }
             }
+        } else {
+            // No strictly verified cover found
+            const existingCheck = (prevUrl && !prevIsPlaceholder) ? await verifier.verifyImageUrl(prevUrl) : null;
+            const decision = decideCoverAction({ prevUrl, prevIsPlaceholder, resolved, existingCheck, allowClearInvalid });
+            if (decision.action === 'CLEAR' && prevUrl !== '' && !dryRun) {
+                await pool.execute('UPDATE books SET cover_image = ? WHERE id = ?', ['', row.id]);
+            }
+            applyAuditStats(stats, decision.status);
+            auditEntries.push({
+                id: row.id,
+                title: row.title,
+                author: row.author,
+                isbn: row.isbn || null,
+                previousUrl: prevUrl,
+                newUrl: decision.newUrl,
+                status: decision.status,
+                reason: decision.reason || resolved.reason || 'no_strictly_verified_cover_found',
+                source: decision.source
+            });
+        }
         }
         completedGroups++;
         if (completedGroups % 25 === 0 || completedGroups === groupList.length) {
@@ -276,9 +375,10 @@ async function auditAndFixCatalog({ dryRun = false, confirmProduction = false, r
 if (require.main === module) {
     const dryRun = process.argv.includes('--dry-run');
     const confirmProduction = process.argv.includes('--confirm-production');
+    const allowClearInvalid = process.argv.includes('--clear-confirmed-invalid');
     const reportArgIdx = process.argv.indexOf('--report');
     const reportPath = reportArgIdx >= 0 ? process.argv[reportArgIdx + 1] : null;
-    auditAndFixCatalog({ dryRun, confirmProduction, reportPath })
+    auditAndFixCatalog({ dryRun, confirmProduction, allowClearInvalid, reportPath })
         .then(async () => {
             await pool.end();
             process.exit(0);
@@ -290,4 +390,4 @@ if (require.main === module) {
         });
 }
 
-module.exports = { auditAndFixCatalog, validateAuditSafetyGuard };
+module.exports = { auditAndFixCatalog, validateAuditSafetyGuard, decideCoverAction, applyAuditStats };

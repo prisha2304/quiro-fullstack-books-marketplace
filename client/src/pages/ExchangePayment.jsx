@@ -289,7 +289,9 @@ const ExchangePayment = () => {
                 <OptimizedImage
                   src={myBook.image}
                   alt={myBook.title}
-                  className="w-full h-full object-cover"
+                  author={myBook.author}
+                  genre={myBook.genre}
+                  className="w-full h-full"
                 />
               </div>
               <div className="min-w-0 flex-1">
@@ -315,7 +317,9 @@ const ExchangePayment = () => {
                 <OptimizedImage
                   src={incomingBook.image}
                   alt={incomingBook.title}
-                  className="w-full h-full object-cover"
+                  author={incomingBook.author}
+                  genre={incomingBook.genre}
+                  className="w-full h-full"
                 />
               </div>
               <div className="min-w-0 flex-1">

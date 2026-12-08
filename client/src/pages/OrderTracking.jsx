@@ -4,17 +4,17 @@ import api from '../services/api';
 import orderService from '../services/orderService';
 import { formatCurrency } from '../utils/format';
 import OptimizedImage from '../components/OptimizedImage';
-import { 
-  Package, 
-  Truck, 
-  CheckCircle2, 
-  Clock, 
-  MapPin, 
-  FileText, 
-  Download, 
-  ArrowLeft, 
-  ShieldCheck, 
-  RotateCcw, 
+import {
+  Package,
+  Truck,
+  CheckCircle2,
+  Clock,
+  MapPin,
+  FileText,
+  Download,
+  ArrowLeft,
+  ShieldCheck,
+  RotateCcw,
   AlertCircle,
   ExternalLink,
   ChevronRight,
@@ -152,7 +152,7 @@ const OrderTracking = () => {
   return (
     <div className="bg-[#FAFAF9] min-h-screen pt-20 pb-24 text-left animate-in fade-in duration-200">
       <div className="max-w-5xl mx-auto px-4 sm:px-6">
-        
+
         {/* Navigation Back Link */}
         <div className="mb-6 flex items-center justify-between">
           <Link to="/orders" className="text-xs font-bold text-slate-600 hover:text-primary-600 flex items-center gap-1.5 transition-colors">
@@ -223,10 +223,10 @@ const OrderTracking = () => {
           ) : (
             <div className="mt-8 pt-2">
               <div className="relative">
-                
+
                 {/* Connecting Progress Line */}
                 <div className="hidden sm:block absolute top-1/2 left-8 right-8 -translate-y-1/2 h-1 bg-slate-200 z-0">
-                  <div 
+                  <div
                     className="h-full bg-emerald-500 transition-all duration-500"
                     style={{ width: `${Math.max(0, Math.min(100, (Math.max(0, currentIndex - 1) / (steps.length - 1)) * 100))}%` }}
                   ></div>
@@ -241,20 +241,29 @@ const OrderTracking = () => {
                     return (
                       <div key={step.key} className="flex sm:flex-col items-center sm:items-center text-left sm:text-center gap-3 sm:gap-2">
                         {/* Step Circle Pin */}
-                        <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs transition-all shrink-0 ${
-                          isCurrent ? 'bg-primary-600 text-white ring-4 ring-primary-100 shadow-sm' :
-                          isCompleted ? 'bg-emerald-500 text-white shadow-2xs' :
-                          'bg-slate-200 text-slate-500'
-                        }`}>
+                        <div
+                          className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs transition-all shrink-0 ${
+                            isCurrent
+                              ? 'bg-primary-600 text-white ring-4 ring-primary-100 shadow-sm'
+                              : isCompleted
+                                ? 'bg-emerald-500 text-white shadow-2xs'
+                                : 'bg-slate-200 text-slate-500'
+                          }`}
+                        >
                           {isCompleted ? <CheckCircle2 size={16} /> : idx + 1}
                         </div>
 
                         {/* Step Text */}
                         <div>
-                          <p className={`text-xs font-bold ${
-                            isCurrent ? 'text-primary-700 font-extrabold' :
-                            isCompleted ? 'text-slate-900' : 'text-slate-400'
-                          }`}>
+                          <p
+                            className={`text-xs font-bold ${
+                              isCurrent
+                                ? 'text-primary-700 font-extrabold'
+                                : isCompleted
+                                  ? 'text-slate-900'
+                                  : 'text-slate-400'
+                            }`}
+                          >
                             {step.label}
                           </p>
                           <p className="text-[10px] text-slate-400 font-medium hidden sm:block mt-0.5">
@@ -290,7 +299,7 @@ const OrderTracking = () => {
 
         {/* 2-Column Details Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          
+
           {/* LEFT: Order Items (7 cols) */}
           <div className="lg:col-span-7 space-y-4">
             <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-soft">
@@ -302,7 +311,7 @@ const OrderTracking = () => {
                 {(order.items || []).map(item => (
                   <div key={item.id} className="flex items-center gap-3.5 p-3 rounded-xl bg-slate-50/80 border border-slate-200/60">
                     <div className="w-12 h-16 rounded-lg bg-white border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center p-0.5">
-                      <OptimizedImage src={item.cover_image} alt={item.title} className="w-full h-full object-contain" />
+                      <OptimizedImage src={item.cover_image} alt={item.title} author={item.author} genre={item.genre} className="w-full h-full object-contain" />
                     </div>
                     <div className="flex-grow min-w-0">
                       <h4 className="text-xs font-bold text-slate-900 truncate">{item.title}</h4>
@@ -331,7 +340,7 @@ const OrderTracking = () => {
 
           {/* RIGHT: Shipping Destination & Payment Summary (5 cols) */}
           <div className="lg:col-span-5 space-y-4">
-            
+
             {/* Delivery Destination */}
             <div className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-soft space-y-2">
               <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider pb-2 border-b border-slate-100 flex items-center gap-1.5">
@@ -378,11 +387,15 @@ const OrderTracking = () => {
                     <RotateCcw size={14} className="text-amber-600" />
                     <span>Refund Status</span>
                   </span>
-                  <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded ${
-                    refundInfo.status === 'REFUND_COMPLETED' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' :
-                    refundInfo.status === 'REFUND_FAILED' ? 'bg-rose-50 text-rose-700 border border-rose-200' :
-                    'bg-amber-50 text-amber-800 border border-amber-200'
-                  }`}>
+                  <span
+                    className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded ${
+                      refundInfo.status === 'REFUND_COMPLETED'
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : refundInfo.status === 'REFUND_FAILED'
+                          ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                          : 'bg-amber-50 text-amber-800 border border-amber-200'
+                    }`}
+                  >
                     {refundInfo.status.replace(/_/g, ' ')}
                   </span>
                 </div>
@@ -439,8 +452,8 @@ const OrderTracking = () => {
                   <p className="text-[11px] text-stone-500">Order #BN-{order.id} &middot; Total: {formatCurrency(order.total_price)}</p>
                 </div>
               </div>
-              <button 
-                onClick={() => setShowRefundModal(false)} 
+              <button
+                onClick={() => setShowRefundModal(false)}
                 className="p-1 text-stone-400 hover:text-stone-700 cursor-pointer text-lg font-bold"
               >
                 &times;

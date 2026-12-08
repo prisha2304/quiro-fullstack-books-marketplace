@@ -144,6 +144,8 @@ const Wishlist = () => {
                     <OptimizedImage
                       src={item.coverImage}
                       alt={item.title}
+                      author={item.author}
+                      genre={item.genre}
                       className="w-full h-full object-contain"
                     />
                     {item.hasPriceDrop && (

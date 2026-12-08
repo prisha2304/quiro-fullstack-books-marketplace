@@ -375,31 +375,116 @@ class CoverVerificationService {
     }
 
     async verifyImageUrl(url) {
-        if (!url || typeof url !== 'string') return { ok: false, reason: 'empty_url' };
-        const httpsUrl = url.trim().replace(/^http:\/\//i, 'https://');
-        if (!httpsUrl.startsWith('https://')) {
-            return { ok: false, reason: 'non_https' };
+        if (!url || typeof url !== 'string') {
+            return { ok: false, permanent: true, classification: 'CONFIRMED_INVALID', httpStatus: null, reason: 'empty_url' };
         }
-        let handle = null;
-        try {
-            handle = await this.fetchWithRetry(httpsUrl, { method: 'HEAD', redirect: 'follow' }, 1, 4500);
-            if (handle.res.status === 405) {
-                handle.clear();
-                handle = await this.fetchWithRetry(httpsUrl, { method: 'GET', redirect: 'follow' }, 0, 4500);
+        let currentUrl = url.trim().replace(/^http:\/\//i, 'https://');
+        if (!currentUrl.startsWith('https://')) {
+            return { ok: false, permanent: true, classification: 'CONFIRMED_INVALID', httpStatus: null, reason: 'non_https' };
+        }
+
+        const maxRedirects = 4;
+        const visited = new Set([currentUrl]);
+
+        for (let hop = 0; hop <= maxRedirects; hop++) {
+            let handle = null;
+            try {
+                handle = await this.fetchWithRetry(currentUrl, { method: 'HEAD', redirect: 'manual' }, 1, 4500);
+                if (handle.res.status === 405) {
+                    handle.clear();
+                    handle = await this.fetchWithRetry(currentUrl, { method: 'GET', redirect: 'manual' }, 0, 4500);
+                }
+                const res = handle.res;
+
+                if (res.status >= 300 && res.status < 400) {
+                    const loc = res.headers.get('location');
+                    if (!loc || !String(loc).trim()) {
+                        return {
+                            ok: false,
+                            permanent: false,
+                            classification: 'TEMPORARY_UNAVAILABLE',
+                            httpStatus: res.status,
+                            reason: `missing_redirect_location_${res.status}`
+                        };
+                    }
+                    let nextUrl;
+                    try {
+                        nextUrl = new URL(String(loc).trim(), currentUrl).toString();
+                    } catch {
+                        return {
+                            ok: false,
+                            permanent: true,
+                            classification: 'CONFIRMED_INVALID',
+                            httpStatus: res.status,
+                            reason: 'invalid_redirect_url'
+                        };
+                    }
+                    if (!nextUrl.startsWith('https://')) {
+                        return {
+                            ok: false,
+                            permanent: true,
+                            classification: 'CONFIRMED_INVALID',
+                            httpStatus: res.status,
+                            reason: 'redirect_non_https'
+                        };
+                    }
+                    if (visited.has(nextUrl)) {
+                        return {
+                            ok: false,
+                            permanent: false,
+                            classification: 'TEMPORARY_UNAVAILABLE',
+                            httpStatus: res.status,
+                            reason: 'redirect_loop'
+                        };
+                    }
+                    if (hop >= maxRedirects) {
+                        return {
+                            ok: false,
+                            permanent: false,
+                            classification: 'TEMPORARY_UNAVAILABLE',
+                            httpStatus: res.status,
+                            reason: 'too_many_redirects'
+                        };
+                    }
+                    visited.add(nextUrl);
+                    currentUrl = nextUrl;
+                    continue;
+                }
+
+                if (!res.ok) {
+                    const isPermanentHttp = res.status === 404 || res.status === 410;
+                    return {
+                        ok: false,
+                        permanent: isPermanentHttp,
+                        classification: isPermanentHttp ? 'CONFIRMED_INVALID' : 'TEMPORARY_UNAVAILABLE',
+                        httpStatus: res.status,
+                        reason: `http_${res.status}`
+                    };
+                }
+
+                const ct = (res.headers.get('content-type') || '').toLowerCase();
+                if (!ct.startsWith('image/')) {
+                    return { ok: false, permanent: true, classification: 'CONFIRMED_INVALID', httpStatus: res.status, reason: `bad_content_type_${ct}` };
+                }
+                const cl = parseInt(res.headers.get('content-length') || '0', 10);
+                // Reject tiny 1x1 or empty placeholder images
+                if (cl > 0 && cl < 1200) {
+                    return { ok: false, permanent: true, classification: 'CONFIRMED_INVALID', httpStatus: res.status, reason: `too_small_${cl}` };
+                }
+                return { ok: true, permanent: false, classification: 'VERIFIED_IMAGE', httpStatus: res.status, url: currentUrl };
+            } catch (err) {
+                return {
+                    ok: false,
+                    permanent: false,
+                    classification: 'TEMPORARY_UNAVAILABLE',
+                    httpStatus: null,
+                    reason: err.message || 'network_error'
+                };
+            } finally {
+                if (handle) handle.clear();
             }
-            const res = handle.res;
-            if (!res.ok) return { ok: false, reason: `http_${res.status}` };
-            const ct = (res.headers.get('content-type') || '').toLowerCase();
-            if (!ct.startsWith('image/')) return { ok: false, reason: `bad_content_type_${ct}` };
-            const cl = parseInt(res.headers.get('content-length') || '0', 10);
-            // Reject tiny 1x1 or empty placeholder images
-            if (cl > 0 && cl < 1200) return { ok: false, reason: `too_small_${cl}` };
-            return { ok: true, url: httpsUrl };
-        } catch (err) {
-            return { ok: false, reason: err.message || 'network_error' };
-        } finally {
-            if (handle) handle.clear();
         }
+        return { ok: false, permanent: false, classification: 'TEMPORARY_UNAVAILABLE', httpStatus: null, reason: 'too_many_redirects' };
     }
 
     async lookupOpenLibraryIsbn(isbn) {
@@ -505,8 +590,9 @@ class CoverVerificationService {
         // 1. Exact ISBN verification via Open Library Books API + Cover Check
         if (cleanIsbn) {
             const olIsbnMeta = await this.lookupOpenLibraryIsbn(cleanIsbn);
-            if (olIsbnMeta && isStrictBookMatch(book, olIsbnMeta, { exactIsbnMatched: true }).match && olIsbnMeta.coverUrl) {
-                const imgCheck = await this.verifyImageUrl(olIsbnMeta.coverUrl);
+            if (olIsbnMeta && isStrictBookMatch(book, olIsbnMeta, { exactIsbnMatched: true }).match) {
+                const candidateCoverUrl = olIsbnMeta.coverUrl || `https://covers.openlibrary.org/b/isbn/${cleanIsbn}-L.jpg?default=false`;
+                const imgCheck = await this.verifyImageUrl(candidateCoverUrl);
                 if (imgCheck.ok) {
                     const out = {
                         status: 'VERIFIED',

@@ -229,6 +229,70 @@ async function runTests() {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
 
+    // 9. Image URL Classification (Timeout, 429, 500, 404, Invalid Content-Type, Valid, Redirect)
+    const imgSvc = (mockFn) => new CoverVerificationService({ fetchFn: mockFn, minDelayMs: 0 });
+
+    const timeoutCheck = await imgSvc(async () => {
+        const err = new Error('The operation was aborted');
+        err.name = 'AbortError';
+        throw err;
+    }).verifyImageUrl('https://covers.openlibrary.org/b/id/1-L.jpg');
+    check(!timeoutCheck.ok && timeoutCheck.classification === 'TEMPORARY_UNAVAILABLE' && timeoutCheck.permanent === false, 'Timeout classified as TEMPORARY_UNAVAILABLE');
+
+    const rateLimitCheck = await imgSvc(async () => makeMockResponse({ ok: false, status: 429 })).verifyImageUrl('https://covers.openlibrary.org/b/id/1-L.jpg');
+    check(!rateLimitCheck.ok && rateLimitCheck.classification === 'TEMPORARY_UNAVAILABLE' && rateLimitCheck.permanent === false, 'HTTP 429 classified as TEMPORARY_UNAVAILABLE');
+
+    const serverErrCheck = await imgSvc(async () => makeMockResponse({ ok: false, status: 500 })).verifyImageUrl('https://covers.openlibrary.org/b/id/1-L.jpg');
+    check(!serverErrCheck.ok && serverErrCheck.classification === 'TEMPORARY_UNAVAILABLE' && serverErrCheck.permanent === false, 'HTTP 500 classified as TEMPORARY_UNAVAILABLE');
+
+    const notFoundCheck = await imgSvc(async () => makeMockResponse({ ok: false, status: 404 })).verifyImageUrl('https://covers.openlibrary.org/b/id/1-L.jpg');
+    check(!notFoundCheck.ok && notFoundCheck.classification === 'CONFIRMED_INVALID' && notFoundCheck.permanent === true, 'HTTP 404 classified as CONFIRMED_INVALID');
+
+    const badCtCheck = await imgSvc(async () => makeMockResponse({ ok: true, status: 200, headers: { 'content-type': 'text/html' } })).verifyImageUrl('https://covers.openlibrary.org/b/id/1-L.jpg');
+    check(!badCtCheck.ok && badCtCheck.classification === 'CONFIRMED_INVALID' && badCtCheck.permanent === true, 'Invalid content-type classified as CONFIRMED_INVALID');
+
+    const validImgCheck = await imgSvc(async () => makeMockResponse({ ok: true, status: 200, headers: { 'content-type': 'image/jpeg', 'content-length': '24000' } })).verifyImageUrl('https://covers.openlibrary.org/b/id/1-L.jpg');
+    check(validImgCheck.ok && validImgCheck.classification === 'VERIFIED_IMAGE', 'Valid JPEG classified as VERIFIED_IMAGE');
+
+    const redirectModes = [];
+    const redirectImgCheck = await imgSvc(async (url, opts) => {
+        redirectModes.push(opts && opts.redirect);
+        if (url === 'https://covers.openlibrary.org/b/id/15164217-L.jpg') {
+            return makeMockResponse({ ok: false, status: 302, headers: { location: 'https://archive.org/download/cover.jpg' } });
+        }
+        if (url === 'https://archive.org/download/cover.jpg') {
+            return makeMockResponse({ ok: false, status: 301, headers: { location: 'https://ia600603.us.archive.org/cover.jpg' } });
+        }
+        return makeMockResponse({ ok: true, status: 200, headers: { 'content-type': 'image/jpeg', 'content-length': '32000' } });
+    }).verifyImageUrl('https://covers.openlibrary.org/b/id/15164217-L.jpg');
+    check(redirectModes.every(m => m === 'manual'), 'verifyImageUrl uses redirect: manual for every hop');
+    check(redirectImgCheck.ok && redirectImgCheck.classification === 'VERIFIED_IMAGE' && redirectImgCheck.url === 'https://ia600603.us.archive.org/cover.jpg', 'Multi-hop HTTPS redirect 302 -> 301 -> 200 verified');
+
+    const httpRedirectCheck = await imgSvc(async () =>
+        makeMockResponse({ ok: false, status: 302, headers: { location: 'http://insecure.example.com/cover.jpg' } })
+    ).verifyImageUrl('https://covers.openlibrary.org/b/id/1-L.jpg');
+    check(!httpRedirectCheck.ok && httpRedirectCheck.classification === 'CONFIRMED_INVALID' && httpRedirectCheck.reason === 'redirect_non_https', 'HTTP redirect destination is rejected');
+
+    const loopRedirectCheck = await imgSvc(async (url) => {
+        if (url === 'https://covers.openlibrary.org/a.jpg') {
+            return makeMockResponse({ ok: false, status: 302, headers: { location: 'https://archive.org/b.jpg' } });
+        }
+        return makeMockResponse({ ok: false, status: 302, headers: { location: 'https://covers.openlibrary.org/a.jpg' } });
+    }).verifyImageUrl('https://covers.openlibrary.org/a.jpg');
+    check(!loopRedirectCheck.ok && loopRedirectCheck.reason === 'redirect_loop', 'Redirect loop is detected and rejected');
+
+    const missingLocCheck = await imgSvc(async () =>
+        makeMockResponse({ ok: false, status: 302, headers: {} })
+    ).verifyImageUrl('https://covers.openlibrary.org/b/id/1-L.jpg');
+    check(!missingLocCheck.ok && missingLocCheck.reason === 'missing_redirect_location_302', '3xx response without Location header is rejected');
+
+    let hopCount = 0;
+    const limitRedirectCheck = await imgSvc(async () => {
+        hopCount++;
+        return makeMockResponse({ ok: false, status: 302, headers: { location: `https://covers.openlibrary.org/hop-${hopCount}.jpg` } });
+    }).verifyImageUrl('https://covers.openlibrary.org/hop-0.jpg');
+    check(!limitRedirectCheck.ok && limitRedirectCheck.reason === 'too_many_redirects', 'Exceeding redirect hop limit is rejected');
+
     console.log(`\nALL ${passed}/${passed} COVER VERIFICATION UNIT TESTS PASSED`);
 }
 

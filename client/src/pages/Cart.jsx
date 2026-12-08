@@ -320,6 +320,8 @@ const CartItem = ({ book, onRemove, onQtyChange }) => {
         <OptimizedImage 
           src={book.cover_image} 
           alt={book.title} 
+          author={book.author}
+          genre={book.genre}
           className="w-full h-full object-contain" 
         />
       </div>

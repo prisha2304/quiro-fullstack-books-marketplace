@@ -427,6 +427,8 @@ const DisputeDetail = () => {
                           <OptimizedImage 
                             src={it.cover_image} 
                             alt={it.title} 
+                            author={it.author}
+                            genre={it.genre}
                             className="w-full h-full object-contain"
                           />
                         </div>
